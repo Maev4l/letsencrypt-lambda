@@ -57,6 +57,27 @@ yarn --cwd function lint
 yarn --cwd function test
 ```
 
+## Domain configuration
+
+Each entry of `domains` in `infrastructure/terraform.tfvars` produces one
+certificate:
+
+| Field                 | Required | Purpose                                                                     |
+| --------------------- | -------- | --------------------------------------------------------------------------- |
+| `common_name`         | yes      | Main name; identifies the certificate in ACM and in manual renewals.        |
+| `alternative_names`   | no       | Extra names on the same certificate. They must be in the same hosted zone.  |
+| `hosted_zone_id`      | yes      | Route53 zone where the DNS challenges are written.                          |
+| `acm_regions`         | yes      | ACM regions to import into, primary first.                                  |
+| `pem_storage_regions` | no       | Regions where the PEM files are also stored in S3.                          |
+
+A wildcard does not cover the bare domain. To cover both, use the bare domain
+as `common_name` and list the wildcard in `alternative_names`. Do not create
+two entries: they would compete for the same `_acme-challenge` record.
+
+Changing `alternative_names` does not reissue a certificate that is still
+valid: after deploying, force a renewal of that single domain (see below).
+The ACM ARN stays the same.
+
 ## Manual operations
 
 ### Renew
@@ -92,6 +113,10 @@ The `common_name` filters to a single configured domain; `directory`
 overrides the default (production / staging) for that invocation only.
 The dispatcher fires a single async invoke of `renew-certificates` with
 these parameters.
+
+**Warning:** a `staging` run imports its untrusted certificate over the
+existing one in ACM (same ARN). Only use it for a domain whose certificate
+is not in use yet.
 
 ### Revoke
 

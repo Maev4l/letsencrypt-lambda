@@ -1,4 +1,4 @@
-import { getLogger } from './logger';
+import { getLogger } from './logger.js';
 
 const logger = getLogger('config');
 
@@ -28,6 +28,17 @@ export const loadDomains = () => {
     seen.add(d.common_name);
     if (d.pem_storage_regions !== undefined && !Array.isArray(d.pem_storage_regions)) {
       throw new Error(`pem_storage_regions must be a list when present: ${d.common_name}`);
+    }
+    if (
+      d.alternative_names !== undefined &&
+      !(
+        Array.isArray(d.alternative_names) &&
+        d.alternative_names.every((name) => typeof name === 'string' && name.trim() !== '')
+      )
+    ) {
+      throw new Error(
+        `alternative_names must be a list of non-empty names when present: ${d.common_name}`,
+      );
     }
   }
 

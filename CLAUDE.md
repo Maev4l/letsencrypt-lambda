@@ -48,13 +48,16 @@ letsencrypt-lambda/
 │   │   ├── acm.js                ACM: findCertificate, importCertificate (multi-region), getCertificate (+ directory tag).
 │   │   ├── genYBridge.js         bridgeGenYChain() — appends the embedded "Root YR by X1" cross-sign when the issued chain terminates at Let's Encrypt's new Gen-Y root (ISRG Root YR), which ACM/CloudFront still reject as untrusted. No-op + idempotent for X-series chains.
 │   │   ├── route53.js            Route53: createRoute53AcmeRecords (UPSERT only — no challengeRemoveFn wired).
+│   │   ├── challenge.js          createChallengeRecorder() — merges the DNS-01 values of one order per record name (apex + wildcard share one TXT record); pure, unit-tested.
 │   │   ├── s3.js                 S3: saveFullCertificate (per-region PEM writes via account-regional namespace).
 │   │   ├── sns.js                SNS: notify() — publishes JSON alert to alerting-events topic, target=slack, format=markdown.
 │   │   ├── lambda.js             invokeRenewal() — async 'Event' invoke of the renew worker per domain.
 │   │   ├── format.js             Pure helpers: truncate, code, buildAlert, selectDispatchTargets, buildFailureMessage; unit-tested. Alerts are Markdown (buildAlert: header + bold-label bullets; code() fences the domain and error strings — fencing the domain stops Slack linkifying/unfurling bare hostnames like brigitte-le-roux.com).
 │   │   └── logger.js             winston factory: getLogger(category) → singleton per category.
 │   ├── test/
-│   │   └── format.test.js        node --test unit tests for format.js (first tests in the repo, zero new deps).
+│   │   ├── challenge.test.js     node --test unit tests for challenge.js.
+│   │   ├── config.test.js        node --test unit tests for config.js.
+│   │   └── format.test.js        node --test unit tests for format.js.
 │   ├── bin/                      esbuild output (gitignored).
 │   └── dist/                     lambda.zip (gitignored).
 │
@@ -113,7 +116,7 @@ Four handlers in one zip, four Lambda functions deployed.
       - `dayjs(NotAfter).diff(dayjs(), 'day') < 30` → renew.
       - `force === true` → renew.
       - Else → return `{ status: 'skipped', daysRemaining }`.
-   3. On renew: generate CSR; run `acme-client` `auto()` with `challengeCreateFn` that UPSERTs `_acme-challenge.<authz.identifier.value>` TXT in the domain's `hosted_zone_id` (uses `authz.identifier.value` — the canonical challenge target — not a hardcoded zone name).
+   3. On renew: generate CSR for `common_name` + `alternative_names`; run `acme-client` `auto()` with `challengeCreateFn` that UPSERTs `_acme-challenge.<authz.identifier.value>` TXT in the domain's `hosted_zone_id` (uses `authz.identifier.value` — the canonical challenge target — not a hardcoded zone name). Values go through `createChallengeRecorder()`: an apex and its wildcard are validated by the same TXT record, and `auto()` runs challenges concurrently, so each UPSERT must carry all values.
    4. `bridgeGenYChain(fullCert)` — if the issued chain terminates at Let's Encrypt's Gen-Y root (`Root YR`), append the embedded `Root YR by X1` cross-sign so the chain reaches the broadly-trusted ISRG Root X1. **Why:** ACM/CloudFront reject Root-YR-terminated chains as "untrusted CA", and LE does not expose the X1-terminated chain via ACME (`preferredChain` has no effect). No-op for X-series chains; idempotent. RSA hierarchy only (we issue RSA CSRs). The bridged PEM is what gets stored *and* imported below.
    5. If `pem_storage_regions.length > 0`: parallel `saveFullCertificate(common_name, region, …)` across each region — writes 5 objects to `${PEM_BUCKET_PREFIX}-${AWS_ACCOUNT_ID}-${region}-an/<sanitized-common-name>/`.
    6. `importCertificate(privateKey, bridgedCert, common_name, directory, acm_regions)` — parallel ACM imports across the configured regions, reusing existing ARN per-region when found.
@@ -222,7 +225,9 @@ Notes:
 
 - **Dispatcher** (`dispatch-certificate-renewals`) receives only `REGION`, `DOMAINS_CONFIG`, `RENEW_FUNCTION_NAME` — no ACME/ACM/SNS/SSM/S3 access.
 - **Failure handler** (`handle-certificate-renewal-failure`) receives only `REGION`, `TOPIC_ARN` — no domain config or ACME credentials.
-- `DOMAINS_CONFIG` is parsed once per cold start by `config.js#loadDomains()`. Each entry validates `common_name`, `hosted_zone_id`, non-empty `acm_regions`, optional `pem_storage_regions` (default `[]`), and uniqueness of `common_name`.
+- `DOMAINS_CONFIG` is parsed once per cold start by `config.js#loadDomains()`. Each entry validates `common_name`, `hosted_zone_id`, non-empty `acm_regions`, optional `pem_storage_regions` (default `[]`), optional `alternative_names` (default `[]`, same hosted zone), and uniqueness of `common_name`.
+- `alternative_names` puts extra names on the same cert. To cover an apex and its subdomains, use the apex as `common_name` + the wildcard as alternative name, never two entries: both would claim the same `_acme-challenge` record (Terraform conflict, racing renewals). The renewal decision looks at expiry only, so a changed name list needs a forced renewal.
+- A `staging` run overwrites the existing ACM cert in place (same ARN): never run it on a domain whose cert is in use.
 - `DIRECTORY` is the runtime default; the renew event payload can override it per-invocation.
 - `event.common_name` (dispatcher or renew event) filters to a single configured domain; absent / empty = process all.
 - `ACCOUNT_KEY_PARAMETER` resolves to the SSM parameter ARN inside `ssm.js`. Lambda has `ssm:GetParameter` + `ssm:PutParameter` on that ARN; the `PutParameter` permission supports the auto-generate path and is invoked only on `ParameterNotFound` or empty placeholder.
@@ -308,7 +313,7 @@ Notes:
   verifies that imports resolve or that dependencies are declared. AWS SDK v3 remains
   runtime-provided/esbuild-external; that contract is now enforced only by the esbuild
   config, not the linter.
-- **Unit tests:** `function/test/format.test.js` tests `format.js` (pure helpers, no AWS SDK). Run with `yarn --cwd function test` (`node --test`). No new runtime or test dependencies — `node --test` is built into Node.js 22.
+- **Unit tests:** `function/test/*.test.js` cover `format.js`, `challenge.js` and `config.js` (no AWS SDK). Modules under test must use explicit `.js` extensions in relative imports, since plain Node does not resolve extensionless ones. Run with `yarn --cwd function test` (`node --test`). No new runtime or test dependencies — `node --test` is built into Node.js 22.
 - **Build hash** for Lambda code change detection: `filebase64sha256("../function/bin/main.js")`
   passed as `zip.hash` to the lambda-function module — the bundled JS
   drives diff detection, not the zip itself. **Why:** `dist/lambda.zip`

@@ -14,7 +14,8 @@ const r53 = new Route53Client({ region });
 // UPSERT only — record persists between renewals; next run overwrites it.
 // No challengeRemoveFn is wired into client.auto(), so the placeholder
 // in infrastructure/route53.tf stays consistent with runtime state.
-export const createRoute53AcmeRecords = async (zoneId, domain, challengeText) => {
+// Takes every value the record must hold, because an UPSERT replaces the whole record.
+export const createRoute53AcmeRecords = async (zoneId, domain, challengeTexts) => {
   const acmeName = domain.endsWith('.')
     ? `_acme-challenge.${domain}`
     : `_acme-challenge.${domain}.`;
@@ -30,11 +31,7 @@ export const createRoute53AcmeRecords = async (zoneId, domain, challengeText) =>
               Name: acmeName,
               Type: 'TXT',
               TTL: 60,
-              ResourceRecords: [
-                {
-                  Value: `"${challengeText}"`,
-                },
-              ],
+              ResourceRecords: challengeTexts.map((text) => ({ Value: `"${text}"` })),
             },
           },
         ],
@@ -43,6 +40,6 @@ export const createRoute53AcmeRecords = async (zoneId, domain, challengeText) =>
   );
 
   logger.info(
-    `Create verification record '${acmeName}' in domain '${domain}' - challenge: ${challengeText}`,
+    `Create verification record '${acmeName}' in domain '${domain}' - challenge(s): ${challengeTexts.join(', ')}`,
   );
 };

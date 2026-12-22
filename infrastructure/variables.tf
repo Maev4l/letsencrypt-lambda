@@ -8,6 +8,7 @@ variable "domains" {
   description = "Per-domain certificate configuration. Each entry produces one cert."
   type = list(object({
     common_name         = string
+    alternative_names   = optional(list(string), []) # extra names on the same cert; must live in hosted_zone_id
     hosted_zone_id      = string
     acm_regions         = list(string)               # primary first, then secondaries
     pem_storage_regions = optional(list(string), []) # empty = no PEM storage

@@ -7,6 +7,7 @@ import { importCertificate, findCertificate, getCertificate } from './acm';
 import { loadAccountKey } from './ssm';
 import { saveFullCertificate } from './s3';
 import { createRoute53AcmeRecords } from './route53';
+import { createChallengeRecorder } from './challenge';
 import { notify } from './sns';
 import { invokeRenewal } from './lambda';
 import { truncate, code, buildAlert, selectDispatchTargets, buildFailureMessage } from './format';
@@ -46,6 +47,7 @@ const buildMessage = (commonName, directory, result) => {
 const renewSingleDomain = async (domain, accountKey, directory, force) => {
   const {
     common_name: commonName,
+    alternative_names: alternativeNames = [],
     hosted_zone_id: hostedZoneId,
     acm_regions: acmRegions,
     pem_storage_regions: pemStorageRegions = [],
@@ -74,14 +76,23 @@ const renewSingleDomain = async (domain, accountKey, directory, force) => {
     return { status: 'skipped', daysRemaining };
   }
 
-  const [privateKey, csr] = await acme.crypto.createCsr({ commonName });
-  logger.info(`CSR generated for '${commonName}'.`);
+  // Copy the names: createCsr() adds the common name to the array it receives, which would
+  // otherwise alter the domain config.
+  const [privateKey, csr] = await acme.crypto.createCsr({
+    commonName,
+    altNames: [...alternativeNames],
+  });
+  logger.info(`CSR generated for '${[commonName, ...alternativeNames].join("', '")}'.`);
 
   const client = new acme.Client({
     directoryUrl: getDirectoryUrl(directory),
     accountKey,
     backoffAttempts: 20,
   });
+
+  const recordChallenge = createChallengeRecorder((name, values) =>
+    createRoute53AcmeRecords(hostedZoneId, name, values),
+  );
 
   const fullCertificate = await client.auto({
     csr,
@@ -91,7 +102,7 @@ const renewSingleDomain = async (domain, accountKey, directory, force) => {
     challengeCreateFn: async (authz, _challenge, keyAuthorization) => {
       // authz.identifier.value is the actual DNS name to challenge — works for
       // both wildcards (LE strips '*.') and non-wildcard certs.
-      await createRoute53AcmeRecords(hostedZoneId, authz.identifier.value, keyAuthorization);
+      await recordChallenge(authz.identifier.value, keyAuthorization);
     },
   });
   logger.info(`Account url for '${commonName}': ${client.getAccountUrl()}`);
